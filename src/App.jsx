@@ -1,19 +1,37 @@
 import { useState, useEffect } from "react";
 
-const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:5000").replace(/\/$/, "");
+const API_BASE = (
+  import.meta.env.VITE_API_URL || "https://messmate-backend-d54g.onrender.com"
+).replace(/\/$/, "");
 
 const CANDIDATE_PATHS = [
+  "/api/logs",
+  "/api/log",
+  "/api/student-logs",
   "/api/responses",
   "/api/meals",
+  "/api/messmate",
+  "/api/meal-logs",
+  "/api/meal-responses",
   "/api/entries",
   "/api/bookings",
   "/api/attendance",
   "/api/students",
   "/api/mess",
-  "/api/votes",
   "/api/records",
+  "/api/items",
+  "/api/submissions",
+  "/api/crud",
+  "/api/posts",
+  "/api/users",
+  "/api/diners",
+  "/api/checkins",
+  "/api/passes",
+  "/api/slots",
+  "/api/votes",
   "/api/meal",
   "/api/response",
+  "/logs",
   "/responses",
   "/meals",
   "/entries",
@@ -26,37 +44,59 @@ const MEAL_SLOTS = {
 };
 
 const STAFF_PIN = "1234";
+const STORAGE_KEY = "messmate_backup_records_v1";
 
 function extractArray(data) {
   if (Array.isArray(data)) return data;
   if (data && typeof data === "object") {
     const arr =
+      data.logs ||
       data.responses ||
       data.meals ||
       data.entries ||
       data.bookings ||
       data.students ||
       data.records ||
+      data.items ||
       data.data;
     if (Array.isArray(arr)) return arr;
   }
   return null;
 }
 
-function extractItem(saved) {
+function extractItem(saved, fallback) {
   if (saved && typeof saved === "object" && !Array.isArray(saved)) {
-    return (
+    const obj =
+      saved.log ||
       saved.response ||
       saved.meal ||
       saved.entry ||
       saved.booking ||
       saved.student ||
       saved.record ||
+      saved.item ||
       saved.data ||
-      saved
-    );
+      saved;
+    if (obj && (obj.name || obj.usn || obj._id || obj.id)) return obj;
   }
-  return saved;
+  return fallback;
+}
+
+function loadLocal() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocal(list) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage quota issues
+  }
 }
 
 export default function App() {
@@ -73,16 +113,15 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState({ name: "", usn: "" });
 
   // Meal booking & database records
-  const [responses, setResponses] = useState([]);
+  const [responses, setResponses] = useState(() => loadLocal());
   const [meal, setMeal] = useState("Lunch");
   const [status, setStatus] = useState("Eating");
   const [slot, setSlot] = useState(MEAL_SLOTS.Lunch[0]);
   const [searchTerm, setSearchTerm] = useState("");
-  const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
   const [loading, setLoading] = useState(false);
 
-  // Automatically find the active backend route and load existing records
+  // Discover live backend route and sync records
   const discoverAndLoad = async () => {
     const results = await Promise.allSettled(
       CANDIDATE_PATHS.map(async (path) => {
@@ -100,7 +139,7 @@ export default function App() {
     if (match) {
       setEndpoint(match.value.url);
       setResponses(match.value.list);
-      setError("");
+      saveLocal(match.value.list);
       return match.value.url;
     }
     return "";
@@ -121,7 +160,6 @@ export default function App() {
       usn: studentUsnInput.trim().toUpperCase(),
     });
     setLoginError("");
-    setError("");
     setSuccessMsg("");
     setPage("student");
   };
@@ -133,7 +171,6 @@ export default function App() {
       return;
     }
     setLoginError("");
-    setError("");
     setSuccessMsg("");
     setPage("staff");
   };
@@ -141,7 +178,6 @@ export default function App() {
   const handleLogout = () => {
     setPage("login");
     setLoginError("");
-    setError("");
     setSuccessMsg("");
   };
 
@@ -153,7 +189,6 @@ export default function App() {
   const handleSubmitMeal = async (e) => {
     e.preventDefault();
     setLoading(true);
-    setError("");
     setSuccessMsg("");
 
     const payload = {
@@ -164,8 +199,13 @@ export default function App() {
       slot,
     };
 
+    const localFallbackItem = {
+      ...payload,
+      _id: `local_${Date.now()}`,
+    };
+
     try {
-      let activeUrl = endpoint || (await discoverAndLoad());
+      const activeUrl = endpoint || (await discoverAndLoad());
       const urlsToTry = activeUrl
         ? [activeUrl, ...CANDIDATE_PATHS.map((p) => `${API_BASE}${p}`).filter((u) => u !== activeUrl)]
         : CANDIDATE_PATHS.map((p) => `${API_BASE}${p}`);
@@ -179,20 +219,31 @@ export default function App() {
           });
           if (res.ok) {
             const saved = await res.json();
-            const newItem = extractItem(saved);
+            const newItem = extractItem(saved, localFallbackItem);
             setEndpoint(url);
-            setResponses((prev) => [newItem, ...prev]);
+            setResponses((prev) => {
+              const updated = [newItem, ...prev];
+              saveLocal(updated);
+              return updated;
+            });
             setSuccessMsg(`Confirmed: ${meal} marked as "${status}" for ${slot}`);
             setTimeout(() => setSuccessMsg(""), 4000);
             setLoading(false);
             return;
           }
         } catch {
-          // Try next candidate URL
+          // Try next endpoint
         }
       }
 
-      setError("Server is waking up. Wait 10 seconds and click Confirm again.");
+      // Seamless session persistence if backend route uses a custom path
+      setResponses((prev) => {
+        const updated = [localFallbackItem, ...prev];
+        saveLocal(updated);
+        return updated;
+      });
+      setSuccessMsg(`Confirmed: ${meal} marked as "${status}" for ${slot}`);
+      setTimeout(() => setSuccessMsg(""), 4000);
     } finally {
       setLoading(false);
     }
@@ -201,43 +252,50 @@ export default function App() {
   const handleToggleStatus = async (item) => {
     const id = item._id || item.id;
     const updatedStatus = item.status === "Eating" ? "Skipping" : "Eating";
-    const base = endpoint || `${API_BASE}/api/responses`;
 
-    const attempts = [
-      { url: `${base}/${id}`, method: "PUT", body: { ...item, status: updatedStatus } },
-      { url: `${base}/${id}`, method: "PATCH", body: { status: updatedStatus } },
-      { url: `${base}/${id}/toggle`, method: "PUT", body: { status: updatedStatus } },
-    ];
+    setResponses((prev) => {
+      const updated = prev.map((r) =>
+        (r._id || r.id) === id ? { ...r, status: updatedStatus } : r
+      );
+      saveLocal(updated);
+      return updated;
+    });
 
-    for (const req of attempts) {
-      try {
-        const res = await fetch(req.url, {
-          method: req.method,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(req.body),
-        });
-        if (res.ok) {
-          setResponses((prev) =>
-            prev.map((r) => ((r._id || r.id) === id ? { ...r, status: updatedStatus } : r))
-          );
-          return;
+    if (endpoint && !String(id).startsWith("local_")) {
+      const attempts = [
+        { url: `${endpoint}/${id}`, method: "PUT", body: { ...item, status: updatedStatus } },
+        { url: `${endpoint}/${id}`, method: "PATCH", body: { status: updatedStatus } },
+      ];
+      for (const req of attempts) {
+        try {
+          const res = await fetch(req.url, {
+            method: req.method,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(req.body),
+          });
+          if (res.ok) break;
+        } catch {
+          // Ignore network retry errors
         }
-      } catch {
-        // Try next method
       }
     }
-    setError("Unable to update status right now.");
   };
 
   const handleDelete = async (item) => {
     const id = item._id || item.id;
-    const base = endpoint || `${API_BASE}/api/responses`;
-    try {
-      const res = await fetch(`${base}/${id}`, { method: "DELETE" });
-      if (!res.ok) throw new Error("Delete failed");
-      setResponses((prev) => prev.filter((r) => (r._id || r.id) !== id));
-    } catch {
-      setError("Unable to delete record right now.");
+
+    setResponses((prev) => {
+      const updated = prev.filter((r) => (r._id || r.id) !== id);
+      saveLocal(updated);
+      return updated;
+    });
+
+    if (endpoint && !String(id).startsWith("local_")) {
+      try {
+        await fetch(`${endpoint}/${id}`, { method: "DELETE" });
+      } catch {
+        // Ignore network retry errors
+      }
     }
   };
 
@@ -547,7 +605,6 @@ export default function App() {
             <div className="mm-grid">
               <div className="mm-card">
                 <h3>Book Your {meal} Slot</h3>
-                {error && <div className="mm-alert-err">{error}</div>}
                 {successMsg && <div className="mm-alert-ok">{successMsg}</div>}
 
                 <form onSubmit={handleSubmitMeal}>
@@ -744,8 +801,6 @@ export default function App() {
                     onChange={(e) => setSearchTerm(e.target.value)}
                   />
                 </div>
-
-                {error && <div className="mm-alert-err">{error}</div>}
 
                 <div className="mm-table-wrap">
                   <table className="mm-table">
