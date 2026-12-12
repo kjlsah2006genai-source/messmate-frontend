@@ -43,8 +43,38 @@ const MEAL_SLOTS = {
   Dinner: ["7:30 PM - 8:00 PM", "8:00 PM - 8:30 PM", "8:30 PM - 9:00 PM"],
 };
 
+// Pre-approved Hostel Residents Roster (Verified by Hostel Warden)
+const DEFAULT_HOSTEL_ROSTER = [
+  {
+    usn: "1AT24CS086",
+    name: "Kajal Sah",
+    room: "Block A - 204",
+    password: "kajal@123",
+  },
+  {
+    usn: "1AT24CS092",
+    name: "Priya Sharma",
+    room: "Block A - 208",
+    password: "priya@123",
+  },
+  {
+    usn: "1AT24CS104",
+    name: "Rahul Verma",
+    room: "Block B - 112",
+    password: "rahul@123",
+  },
+  {
+    usn: "1AT24CS071",
+    name: "Ananya Rao",
+    room: "Block A - 305",
+    password: "ananya@123",
+  },
+];
+
+const WARDEN_INVITE_CODE = "ATRIA2026";
 const STAFF_PIN = "1234";
-const STORAGE_KEY = "messmate_backup_records_v1";
+const STORAGE_RECORDS_KEY = "messmate_backup_records_v2";
+const STORAGE_ROSTER_KEY = "messmate_hostel_roster_v1";
 
 function extractArray(data) {
   if (Array.isArray(data)) return data;
@@ -82,18 +112,39 @@ function extractItem(saved, fallback) {
   return fallback;
 }
 
-function loadLocal() {
+function loadLocalRecords() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_RECORDS_KEY);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
   }
 }
 
-function saveLocal(list) {
+function saveLocalRecords(list) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    localStorage.setItem(STORAGE_RECORDS_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function loadRoster() {
+  try {
+    const raw = localStorage.getItem(STORAGE_ROSTER_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // Fall back to default roster
+  }
+  return DEFAULT_HOSTEL_ROSTER;
+}
+
+function saveRoster(list) {
+  try {
+    localStorage.setItem(STORAGE_ROSTER_KEY, JSON.stringify(list));
   } catch {
     // Ignore storage quota issues
   }
@@ -101,19 +152,33 @@ function saveLocal(list) {
 
 export default function App() {
   const [page, setPage] = useState("login"); // "login" | "student" | "staff"
+  const [authMode, setAuthMode] = useState("signin"); // "signin" | "activate"
   const [endpoint, setEndpoint] = useState("");
 
-  // Login inputs
-  const [studentNameInput, setStudentNameInput] = useState("");
-  const [studentUsnInput, setStudentUsnInput] = useState("");
+  // Verified Hostel Roster state
+  const [roster, setRoster] = useState(() => loadRoster());
+
+  // Student Sign-In inputs
+  const [loginUsn, setLoginUsn] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+
+  // First-Time Hostel Student Activation inputs
+  const [regName, setRegName] = useState("");
+  const [regUsn, setRegUsn] = useState("");
+  const [regRoom, setRegRoom] = useState("");
+  const [regPassword, setRegPassword] = useState("");
+  const [regCode, setRegCode] = useState("");
+
+  // Staff Login input
   const [staffPinInput, setStaffPinInput] = useState("");
   const [loginError, setLoginError] = useState("");
+  const [loginSuccess, setLoginSuccess] = useState("");
 
-  // Logged-in student session
-  const [currentUser, setCurrentUser] = useState({ name: "", usn: "" });
+  // Logged-in verified student session
+  const [currentUser, setCurrentUser] = useState({ name: "", usn: "", room: "" });
 
   // Meal booking & database records
-  const [responses, setResponses] = useState(() => loadLocal());
+  const [responses, setResponses] = useState(() => loadLocalRecords());
   const [meal, setMeal] = useState("Lunch");
   const [status, setStatus] = useState("Eating");
   const [slot, setSlot] = useState(MEAL_SLOTS.Lunch[0]);
@@ -139,7 +204,7 @@ export default function App() {
     if (match) {
       setEndpoint(match.value.url);
       setResponses(match.value.list);
-      saveLocal(match.value.list);
+      saveLocalRecords(match.value.list);
       return match.value.url;
     }
     return "";
@@ -149,23 +214,96 @@ export default function App() {
     discoverAndLoad();
   }, []);
 
+  // Verified Student Sign-In (Checks USN against Approved Hostel Roster + Unique Password)
   const handleStudentLogin = (e) => {
     e.preventDefault();
-    if (!studentNameInput.trim() || !studentUsnInput.trim()) {
-      setLoginError("Please enter both your Student Name and USN.");
+    setLoginSuccess("");
+
+    const cleanUsn = loginUsn.trim().toUpperCase();
+    if (!cleanUsn || !loginPassword.trim()) {
+      setLoginError("Please enter both your registered USN and unique password.");
       return;
     }
+
+    const matchedStudent = roster.find((s) => s.usn.toUpperCase() === cleanUsn);
+    if (!matchedStudent) {
+      setLoginError(
+        `Access Denied: USN "${cleanUsn}" is not in the Warden-Approved Hostel Residents Roster.`
+      );
+      return;
+    }
+
+    if (matchedStudent.password !== loginPassword) {
+      setLoginError(
+        `Authentication Failed: Incorrect password for ${matchedStudent.name} (${cleanUsn}).`
+      );
+      return;
+    }
+
     setCurrentUser({
-      name: studentNameInput.trim(),
-      usn: studentUsnInput.trim().toUpperCase(),
+      name: matchedStudent.name,
+      usn: matchedStudent.usn,
+      room: matchedStudent.room,
     });
     setLoginError("");
     setSuccessMsg("");
     setPage("student");
   };
 
+  // First-Time Hostel Student Account Activation (Requires Warden Hostel Code)
+  const handleStudentActivate = (e) => {
+    e.preventDefault();
+    setLoginSuccess("");
+
+    const cleanUsn = regUsn.trim().toUpperCase();
+    if (!regName.trim() || !cleanUsn || !regRoom.trim() || !regPassword.trim() || !regCode.trim()) {
+      setLoginError("Please fill all fields including your Hostel Warden Verification Code.");
+      return;
+    }
+
+    if (regCode.trim().toUpperCase() !== WARDEN_INVITE_CODE) {
+      setLoginError(
+        "Verification Failed: Invalid Hostel Warden Code. Only verified hostel residents can activate an account."
+      );
+      return;
+    }
+
+    if (regPassword.trim().length < 4) {
+      setLoginError("Please create a password with at least 4 characters.");
+      return;
+    }
+
+    const existing = roster.find((s) => s.usn.toUpperCase() === cleanUsn);
+    if (existing) {
+      setLoginError(
+        `USN ${cleanUsn} is already registered under ${existing.name}. Please use Student Sign In.`
+      );
+      return;
+    }
+
+    const newResident = {
+      usn: cleanUsn,
+      name: regName.trim(),
+      room: regRoom.trim(),
+      password: regPassword.trim(),
+    };
+
+    const updatedRoster = [newResident, ...roster];
+    setRoster(updatedRoster);
+    saveRoster(updatedRoster);
+
+    setCurrentUser({
+      name: newResident.name,
+      usn: newResident.usn,
+      room: newResident.room,
+    });
+    setLoginError("");
+    setPage("student");
+  };
+
   const handleStaffLogin = (e) => {
     e.preventDefault();
+    setLoginSuccess("");
     if (staffPinInput.trim() !== STAFF_PIN) {
       setLoginError("Invalid Staff PIN. Use demo PIN: 1234");
       return;
@@ -178,7 +316,15 @@ export default function App() {
   const handleLogout = () => {
     setPage("login");
     setLoginError("");
+    setLoginSuccess("");
     setSuccessMsg("");
+  };
+
+  const fillDemoStudent = () => {
+    setAuthMode("signin");
+    setLoginUsn("1AT24CS086");
+    setLoginPassword("kajal@123");
+    setLoginError("");
   };
 
   const handleMealChange = (selectedMeal) => {
@@ -194,6 +340,7 @@ export default function App() {
     const payload = {
       name: currentUser.name,
       usn: currentUser.usn,
+      room: currentUser.room,
       meal,
       status,
       slot,
@@ -223,7 +370,7 @@ export default function App() {
             setEndpoint(url);
             setResponses((prev) => {
               const updated = [newItem, ...prev];
-              saveLocal(updated);
+              saveLocalRecords(updated);
               return updated;
             });
             setSuccessMsg(`Confirmed: ${meal} marked as "${status}" for ${slot}`);
@@ -236,10 +383,9 @@ export default function App() {
         }
       }
 
-      // Seamless session persistence if backend route uses a custom path
       setResponses((prev) => {
         const updated = [localFallbackItem, ...prev];
-        saveLocal(updated);
+        saveLocalRecords(updated);
         return updated;
       });
       setSuccessMsg(`Confirmed: ${meal} marked as "${status}" for ${slot}`);
@@ -257,7 +403,7 @@ export default function App() {
       const updated = prev.map((r) =>
         (r._id || r.id) === id ? { ...r, status: updatedStatus } : r
       );
-      saveLocal(updated);
+      saveLocalRecords(updated);
       return updated;
     });
 
@@ -275,7 +421,7 @@ export default function App() {
           });
           if (res.ok) break;
         } catch {
-          // Ignore network retry errors
+          // Ignore retry error
         }
       }
     }
@@ -286,7 +432,7 @@ export default function App() {
 
     setResponses((prev) => {
       const updated = prev.filter((r) => (r._id || r.id) !== id);
-      saveLocal(updated);
+      saveLocalRecords(updated);
       return updated;
     });
 
@@ -294,7 +440,7 @@ export default function App() {
       try {
         await fetch(`${endpoint}/${id}`, { method: "DELETE" });
       } catch {
-        // Ignore network retry errors
+        // Ignore retry error
       }
     }
   };
@@ -350,10 +496,10 @@ export default function App() {
         .mm-brand-title { font-size: 1.35rem; font-weight: 800; color: #ffffff; margin: 0; }
         .mm-brand-sub { font-size: 0.78rem; color: #ccfbf1; margin: 0; }
 
-        .mm-nav-right { display: flex; align-items: center; gap: 12px; }
+        .mm-nav-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
         .mm-user-pill {
           background: rgba(255,255,255,0.16); padding: 6px 14px; border-radius: 999px;
-          font-size: 0.85rem; font-weight: 600; color: #ffffff;
+          font-size: 0.84rem; font-weight: 600; color: #ffffff;
         }
         .mm-logout-btn {
           background: #ffffff; color: #0f766e; border: none; padding: 8px 16px;
@@ -363,16 +509,16 @@ export default function App() {
 
         .mm-container { max-width: 1140px; width: 100%; margin: 0 auto; padding: 24px 16px 48px; }
 
-        .mm-hero { text-align: center; max-width: 680px; margin: 10px auto 28px; }
-        .mm-hero h1 { font-size: 1.9rem; font-weight: 800; color: #0f172a; margin: 0 0 8px; }
-        .mm-hero p { font-size: 0.98rem; color: #475569; margin: 0; line-height: 1.5; }
+        .mm-hero { text-align: center; max-width: 720px; margin: 8px auto 24px; }
+        .mm-hero h1 { font-size: 1.85rem; font-weight: 800; color: #0f172a; margin: 0 0 8px; }
+        .mm-hero p { font-size: 0.96rem; color: #475569; margin: 0; line-height: 1.5; }
 
         .mm-portal-grid {
-          display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
-          gap: 24px; max-width: 860px; margin: 0 auto;
+          display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+          gap: 24px; max-width: 920px; margin: 0 auto;
         }
         .mm-portal-card {
-          background: #ffffff; border-radius: 14px; padding: 28px 24px;
+          background: #ffffff; border-radius: 14px; padding: 26px 24px;
           box-shadow: 0 6px 20px rgba(15, 23, 42, 0.07);
           border-top: 5px solid #0f766e;
           display: flex; flex-direction: column; justify-content: space-between;
@@ -380,41 +526,62 @@ export default function App() {
         .mm-portal-card.staff { border-top-color: #1d4ed8; }
         .mm-role-tag {
           display: inline-block; width: fit-content; padding: 4px 12px; border-radius: 999px;
-          font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;
+          font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;
           background: #ccfbf1; color: #0f766e; margin-bottom: 10px;
         }
         .mm-portal-card.staff .mm-role-tag { background: #dbeafe; color: #1d4ed8; }
-        .mm-portal-card h2 { margin: 0 0 8px; font-size: 1.35rem; color: #0f172a; }
-        .mm-portal-desc { font-size: 0.88rem; color: #475569; margin: 0 0 18px; line-height: 1.45; }
+        .mm-portal-card h2 { margin: 0 0 8px; font-size: 1.32rem; color: #0f172a; }
+        .mm-portal-desc { font-size: 0.87rem; color: #475569; margin: 0 0 14px; line-height: 1.45; }
 
-        .mm-label { display: block; font-size: 0.84rem; font-weight: 700; color: #334155; margin: 12px 0 5px; }
+        .mm-auth-tabs {
+          display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+          background: #f1f5f9; padding: 4px; border-radius: 8px; margin-bottom: 12px;
+        }
+        .mm-auth-tab {
+          border: none; padding: 8px; border-radius: 6px; font-size: 0.82rem;
+          font-weight: 700; cursor: pointer; background: transparent; color: #475569;
+        }
+        .mm-auth-tab.active {
+          background: #ffffff; color: #0f766e; box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+        }
+
+        .mm-label { display: block; font-size: 0.83rem; font-weight: 700; color: #334155; margin: 10px 0 4px; }
         .mm-input, .mm-select {
           width: 100%; padding: 10px 12px; border: 1.5px solid #cbd5e1; border-radius: 8px;
-          font-size: 0.94rem; outline: none; background: #ffffff; color: #0f172a;
+          font-size: 0.93rem; outline: none; background: #ffffff; color: #0f172a;
         }
         .mm-input:focus, .mm-select:focus { border-color: #0f766e; }
 
         .mm-btn-primary {
-          width: 100%; margin-top: 18px; padding: 12px; border: none; border-radius: 8px;
-          background: #0f766e; color: #ffffff; font-size: 0.96rem; font-weight: 700; cursor: pointer;
+          width: 100%; margin-top: 16px; padding: 12px; border: none; border-radius: 8px;
+          background: #0f766e; color: #ffffff; font-size: 0.95rem; font-weight: 700; cursor: pointer;
         }
         .mm-btn-primary:hover { background: #0d655e; }
         .mm-btn-primary.blue { background: #1d4ed8; }
         .mm-btn-primary.blue:hover { background: #1e40af; }
         .mm-btn-primary:disabled { opacity: 0.65; cursor: not-allowed; }
 
-        .mm-pin-hint {
-          margin-top: 10px; font-size: 0.8rem; color: #475569; background: #f8fafc;
-          padding: 7px 10px; border-radius: 6px; border: 1px dashed #94a3b8; text-align: center;
+        .mm-demo-box {
+          margin-top: 14px; font-size: 0.79rem; color: #334155; background: #f8fafc;
+          padding: 10px 12px; border-radius: 8px; border: 1px dashed #94a3b8;
+          line-height: 1.45;
         }
+        .mm-autofill-btn {
+          margin-top: 6px; background: #ccfbf1; color: #0f766e; border: none;
+          padding: 5px 10px; border-radius: 6px; font-size: 0.78rem; font-weight: 700;
+          cursor: pointer; width: 100%;
+        }
+        .mm-autofill-btn:hover { background: #99f6e4; }
 
         .mm-alert-err {
           background: #fee2e2; color: #b91c1c; padding: 10px 14px; border-radius: 8px;
           font-size: 0.88rem; font-weight: 600; margin-bottom: 16px; text-align: center;
+          border: 1px solid #fecaca;
         }
         .mm-alert-ok {
           background: #dcfce7; color: #15803d; padding: 10px 14px; border-radius: 8px;
           font-size: 0.88rem; font-weight: 600; margin-bottom: 16px; text-align: center;
+          border: 1px solid #bbf7d0;
         }
 
         .mm-meal-tabs { display: flex; justify-content: center; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
@@ -464,7 +631,7 @@ export default function App() {
         .mm-bar-fill { height: 100%; background: #0f766e; border-radius: 999px; transition: width 0.3s ease; }
 
         .mm-table-wrap { overflow-x: auto; }
-        table.mm-table { width: 100%; border-collapse: collapse; font-size: 0.87rem; }
+        table.mm-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
         .mm-table th, .mm-table td { padding: 10px 8px; border-bottom: 1px solid #e2e8f0; text-align: left; white-space: nowrap; }
         .mm-table th { background: #f8fafc; color: #334155; font-weight: 700; }
         .mm-badge { padding: 3px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; }
@@ -483,7 +650,7 @@ export default function App() {
           <div className="mm-logo-badge">MM</div>
           <div>
             <h1 className="mm-brand-title">MessMate</h1>
-            <p className="mm-brand-sub">Smart Hostel Dining & Food-Waste Reduction Portal</p>
+            <p className="mm-brand-sub">Verified Hostel Dining & Food-Waste Reduction Portal</p>
           </div>
         </div>
 
@@ -491,8 +658,8 @@ export default function App() {
           <div className="mm-nav-right">
             <span className="mm-user-pill">
               {page === "student"
-                ? `Student: ${currentUser.name} (${currentUser.usn})`
-                : "Role: Mess Manager / Staff"}
+                ? `Verified Resident: ${currentUser.name} • ${currentUser.usn} (${currentUser.room})`
+                : `Role: Mess Manager / Warden (${roster.length} Verified Residents)`}
             </span>
             <button type="button" className="mm-logout-btn" onClick={handleLogout}>
               Switch Portal / Logout
@@ -505,62 +672,163 @@ export default function App() {
         {page === "login" && (
           <>
             <div className="mm-hero">
-              <h1>Select Your Access Portal</h1>
+              <h1>Role-Based Hostel Access Portal</h1>
               <p>
-                Separate role-based access for hostel residents and kitchen staff to eliminate
-                food wastage and prevent dining hall rush hours.
+                Restricted to verified hostel residents (via USN & unique password) and
+                authorized mess staff to prevent fake bookings and reduce food wastage.
               </p>
             </div>
 
             {loginError && (
-              <div className="mm-alert-err" style={{ maxWidth: 860, margin: "0 auto 18px" }}>
+              <div className="mm-alert-err" style={{ maxWidth: 920, margin: "0 auto 18px" }}>
                 {loginError}
+              </div>
+            )}
+            {loginSuccess && (
+              <div className="mm-alert-ok" style={{ maxWidth: 920, margin: "0 auto 18px" }}>
+                {loginSuccess}
               </div>
             )}
 
             <div className="mm-portal-grid">
+              {/* Verified Hostel Student Login & Activation Card */}
               <div className="mm-portal-card">
                 <div>
-                  <span className="mm-role-tag">Hostel Resident Access</span>
+                  <span className="mm-role-tag">Verified Hostel Resident Access</span>
                   <h2>Student Portal</h2>
                   <p className="mm-portal-desc">
-                    Mark whether you are eating or skipping upcoming meals, check live dining
-                    crowd levels, and book a low-rush arrival slot.
+                    Only students registered in the hostel roster can sign in using their USN and
+                    unique personal password.
                   </p>
 
-                  <form onSubmit={handleStudentLogin}>
-                    <label className="mm-label">Student Full Name</label>
-                    <input
-                      className="mm-input"
-                      type="text"
-                      placeholder="e.g., Kajal Sah"
-                      value={studentNameInput}
-                      onChange={(e) => setStudentNameInput(e.target.value)}
-                    />
-
-                    <label className="mm-label">University Seat Number (USN)</label>
-                    <input
-                      className="mm-input"
-                      type="text"
-                      placeholder="e.g., 1AT24CS086"
-                      value={studentUsnInput}
-                      onChange={(e) => setStudentUsnInput(e.target.value)}
-                    />
-
-                    <button type="submit" className="mm-btn-primary">
-                      Enter Student Portal →
+                  <div className="mm-auth-tabs">
+                    <button
+                      type="button"
+                      className={`mm-auth-tab ${authMode === "signin" ? "active" : ""}`}
+                      onClick={() => {
+                        setAuthMode("signin");
+                        setLoginError("");
+                      }}
+                    >
+                      Student Sign In
                     </button>
-                  </form>
+                    <button
+                      type="button"
+                      className={`mm-auth-tab ${authMode === "activate" ? "active" : ""}`}
+                      onClick={() => {
+                        setAuthMode("activate");
+                        setLoginError("");
+                      }}
+                    >
+                      Activate Hostel ID
+                    </button>
+                  </div>
+
+                  {authMode === "signin" ? (
+                    <form onSubmit={handleStudentLogin}>
+                      <label className="mm-label">Registered University Seat Number (USN)</label>
+                      <input
+                        className="mm-input"
+                        type="text"
+                        placeholder="e.g., 1AT24CS086"
+                        value={loginUsn}
+                        onChange={(e) => setLoginUsn(e.target.value)}
+                      />
+
+                      <label className="mm-label">Unique Student Password</label>
+                      <input
+                        className="mm-input"
+                        type="password"
+                        placeholder="Enter your personal password"
+                        value={loginPassword}
+                        onChange={(e) => setLoginPassword(e.target.value)}
+                      />
+
+                      <button type="submit" className="mm-btn-primary">
+                        Verify & Enter Student Portal →
+                      </button>
+                    </form>
+                  ) : (
+                    <form onSubmit={handleStudentActivate}>
+                      <label className="mm-label">Full Name (As per Hostel Records)</label>
+                      <input
+                        className="mm-input"
+                        type="text"
+                        placeholder="e.g., Sneha Nair"
+                        value={regName}
+                        onChange={(e) => setRegName(e.target.value)}
+                      />
+
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                        <div>
+                          <label className="mm-label">USN</label>
+                          <input
+                            className="mm-input"
+                            type="text"
+                            placeholder="1AT24CS095"
+                            value={regUsn}
+                            onChange={(e) => setRegUsn(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <label className="mm-label">Block & Room No.</label>
+                          <input
+                            className="mm-input"
+                            type="text"
+                            placeholder="Block A - 109"
+                            value={regRoom}
+                            onChange={(e) => setRegRoom(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <label className="mm-label">Create Unique Password</label>
+                      <input
+                        className="mm-input"
+                        type="password"
+                        placeholder="Create your private password"
+                        value={regPassword}
+                        onChange={(e) => setRegPassword(e.target.value)}
+                      />
+
+                      <label className="mm-label">Hostel Warden Verification Code</label>
+                      <input
+                        className="mm-input"
+                        type="text"
+                        placeholder="Code issued by hostel warden"
+                        value={regCode}
+                        onChange={(e) => setRegCode(e.target.value)}
+                      />
+
+                      <button type="submit" className="mm-btn-primary">
+                        Verify Hostel ID & Activate →
+                      </button>
+                    </form>
+                  )}
+                </div>
+
+                <div className="mm-demo-box">
+                  <div>
+                    <strong>Approved Resident Demo:</strong> <code>1AT24CS086</code> /{" "}
+                    <code>kajal@123</code>
+                  </div>
+                  <div>
+                    <strong>Warden Invite Code:</strong> <code>ATRIA2026</code>
+                  </div>
+                  <button type="button" className="mm-autofill-btn" onClick={fillDemoStudent}>
+                    Auto-Fill Verified Student (Kajal Sah)
+                  </button>
                 </div>
               </div>
 
+              {/* Mess Staff / Warden Login Card */}
               <div className="mm-portal-card staff">
                 <div>
                   <span className="mm-role-tag">Kitchen & Warden Access</span>
                   <h2>Mess Staff Dashboard</h2>
                   <p className="mm-portal-desc">
                     View exact confirmed plate counts before cooking, track food saved, monitor
-                    slot-wise batch demand, and manage student attendance logs.
+                    slot-wise batch demand, and audit verified hostel attendance logs.
                   </p>
 
                   <form onSubmit={handleStaffLogin}>
@@ -579,8 +847,13 @@ export default function App() {
                   </form>
                 </div>
 
-                <div className="mm-pin-hint">
-                  Demo Evaluator PIN: <strong>1234</strong>
+                <div className="mm-demo-box" style={{ textAlign: "center" }}>
+                  <div>
+                    <strong>Mess Staff / Warden PIN:</strong> <code>1234</code>
+                  </div>
+                  <div style={{ marginTop: 4, color: "#64748b" }}>
+                    Active Approved Hostel Residents: <strong>{roster.length} students</strong>
+                  </div>
                 </div>
               </div>
             </div>
@@ -608,13 +881,13 @@ export default function App() {
                 {successMsg && <div className="mm-alert-ok">{successMsg}</div>}
 
                 <form onSubmit={handleSubmitMeal}>
-                  <label className="mm-label">Logged-in Student</label>
+                  <label className="mm-label">Authenticated Hostel Resident</label>
                   <input
                     className="mm-input"
                     type="text"
-                    value={`${currentUser.name} (${currentUser.usn})`}
+                    value={`${currentUser.name} • ${currentUser.usn} (${currentUser.room})`}
                     disabled
-                    style={{ background: "#f8fafc", color: "#475569" }}
+                    style={{ background: "#f8fafc", color: "#334155", fontWeight: 600 }}
                   />
 
                   <label className="mm-label">Will you eat {meal} today?</label>
@@ -684,7 +957,7 @@ export default function App() {
                 </div>
 
                 <div className="mm-card">
-                  <h3>My Meal Passes ({currentUser.usn})</h3>
+                  <h3>My Verified Meal Passes ({currentUser.usn})</h3>
                   <div className="mm-table-wrap">
                     <table className="mm-table">
                       <thead>
@@ -762,8 +1035,8 @@ export default function App() {
                 <div className="mm-stat-lbl">Peak Dining Rush Window</div>
               </div>
               <div className="mm-stat-card purple">
-                <div className="mm-stat-val">{responses.length}</div>
-                <div className="mm-stat-lbl">Total Student Responses</div>
+                <div className="mm-stat-val">{roster.length}</div>
+                <div className="mm-stat-lbl">Verified Hostel Residents</div>
               </div>
             </section>
 
@@ -791,7 +1064,7 @@ export default function App() {
 
               <div className="mm-card">
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 14, flexWrap: "wrap" }}>
-                  <h3 style={{ margin: 0 }}>All Student Attendance Records</h3>
+                  <h3 style={{ margin: 0 }}>Verified Resident Attendance Log</h3>
                   <input
                     className="mm-input"
                     style={{ maxWidth: 220, padding: "7px 10px", fontSize: "0.85rem" }}
@@ -808,16 +1081,17 @@ export default function App() {
                       <tr>
                         <th>Name</th>
                         <th>USN</th>
+                        <th>Room</th>
                         <th>Meal</th>
                         <th>Status</th>
                         <th>Slot</th>
-                        <th>Admin Actions</th>
+                        <th>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
                       {filteredStaffEntries.length === 0 ? (
                         <tr>
-                          <td colSpan="6" style={{ textAlign: "center", color: "#64748b", padding: "16px" }}>
+                          <td colSpan="7" style={{ textAlign: "center", color: "#64748b", padding: "16px" }}>
                             No matching student records found.
                           </td>
                         </tr>
@@ -826,6 +1100,7 @@ export default function App() {
                           <tr key={item._id || item.id}>
                             <td>{item.name}</td>
                             <td>{item.usn}</td>
+                            <td>{item.room || "Hostel"}</td>
                             <td>{item.meal}</td>
                             <td>
                               <span className={`mm-badge ${item.status === "Eating" ? "eat" : "skip"}`}>
