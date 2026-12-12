@@ -2,6 +2,23 @@ import { useState, useEffect } from "react";
 
 const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:5000").replace(/\/$/, "");
 
+const CANDIDATE_PATHS = [
+  "/api/responses",
+  "/api/meals",
+  "/api/entries",
+  "/api/bookings",
+  "/api/attendance",
+  "/api/students",
+  "/api/mess",
+  "/api/votes",
+  "/api/records",
+  "/api/meal",
+  "/api/response",
+  "/responses",
+  "/meals",
+  "/entries",
+];
+
 const MEAL_SLOTS = {
   Breakfast: ["7:30 AM - 8:00 AM", "8:00 AM - 8:30 AM", "8:30 AM - 9:00 AM"],
   Lunch: ["12:30 PM - 1:00 PM", "1:00 PM - 1:30 PM", "1:30 PM - 2:00 PM"],
@@ -10,10 +27,41 @@ const MEAL_SLOTS = {
 
 const STAFF_PIN = "1234";
 
+function extractArray(data) {
+  if (Array.isArray(data)) return data;
+  if (data && typeof data === "object") {
+    const arr =
+      data.responses ||
+      data.meals ||
+      data.entries ||
+      data.bookings ||
+      data.students ||
+      data.records ||
+      data.data;
+    if (Array.isArray(arr)) return arr;
+  }
+  return null;
+}
+
+function extractItem(saved) {
+  if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+    return (
+      saved.response ||
+      saved.meal ||
+      saved.entry ||
+      saved.booking ||
+      saved.student ||
+      saved.record ||
+      saved.data ||
+      saved
+    );
+  }
+  return saved;
+}
+
 export default function App() {
-  // Navigation state: "login" | "student" | "staff"
-  const [page, setPage] = useState("login");
-  const [endpoint, setEndpoint] = useState(`${API_BASE}/api/responses`);
+  const [page, setPage] = useState("login"); // "login" | "student" | "staff"
+  const [endpoint, setEndpoint] = useState("");
 
   // Login inputs
   const [studentNameInput, setStudentNameInput] = useState("");
@@ -34,31 +82,34 @@ export default function App() {
   const [successMsg, setSuccessMsg] = useState("");
   const [loading, setLoading] = useState(false);
 
-  // Auto-detect working backend route (/api/responses or /api/meals) and load records
-  const fetchResponses = async () => {
-    const candidates = [`${API_BASE}/api/responses`, `${API_BASE}/api/meals`];
-    for (const url of candidates) {
-      try {
+  // Automatically find the active backend route and load existing records
+  const discoverAndLoad = async () => {
+    const results = await Promise.allSettled(
+      CANDIDATE_PATHS.map(async (path) => {
+        const url = `${API_BASE}${path}`;
         const res = await fetch(url);
-        if (res.ok) {
-          const data = await res.json();
-          setEndpoint(url);
-          setResponses(Array.isArray(data) ? data : data.responses || data.data || []);
-          setError("");
-          return;
-        }
-      } catch {
-        // Try next candidate
-      }
+        if (!res.ok) throw new Error("Not found");
+        const data = await res.json();
+        const list = extractArray(data);
+        if (!list) throw new Error("Invalid payload");
+        return { url, list };
+      })
+    );
+
+    const match = results.find((r) => r.status === "fulfilled");
+    if (match) {
+      setEndpoint(match.value.url);
+      setResponses(match.value.list);
+      setError("");
+      return match.value.url;
     }
-    setError("Server is waking up. Please wait a few seconds and refresh.");
+    return "";
   };
 
   useEffect(() => {
-    fetchResponses();
+    discoverAndLoad();
   }, []);
 
-  // Student Login Handler
   const handleStudentLogin = (e) => {
     e.preventDefault();
     if (!studentNameInput.trim() || !studentUsnInput.trim()) {
@@ -75,7 +126,6 @@ export default function App() {
     setPage("student");
   };
 
-  // Staff Login Handler
   const handleStaffLogin = (e) => {
     e.preventDefault();
     if (staffPinInput.trim() !== STAFF_PIN) {
@@ -106,28 +156,43 @@ export default function App() {
     setError("");
     setSuccessMsg("");
 
+    const payload = {
+      name: currentUser.name,
+      usn: currentUser.usn,
+      meal,
+      status,
+      slot,
+    };
+
     try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: currentUser.name,
-          usn: currentUser.usn,
-          meal,
-          status,
-          slot,
-        }),
-      });
+      let activeUrl = endpoint || (await discoverAndLoad());
+      const urlsToTry = activeUrl
+        ? [activeUrl, ...CANDIDATE_PATHS.map((p) => `${API_BASE}${p}`).filter((u) => u !== activeUrl)]
+        : CANDIDATE_PATHS.map((p) => `${API_BASE}${p}`);
 
-      if (!res.ok) throw new Error("Failed to save");
-      const saved = await res.json();
-      const newItem = saved.response || saved.data || saved;
+      for (const url of urlsToTry) {
+        try {
+          const res = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          if (res.ok) {
+            const saved = await res.json();
+            const newItem = extractItem(saved);
+            setEndpoint(url);
+            setResponses((prev) => [newItem, ...prev]);
+            setSuccessMsg(`Confirmed: ${meal} marked as "${status}" for ${slot}`);
+            setTimeout(() => setSuccessMsg(""), 4000);
+            setLoading(false);
+            return;
+          }
+        } catch {
+          // Try next candidate URL
+        }
+      }
 
-      setResponses((prev) => [newItem, ...prev]);
-      setSuccessMsg(`Confirmed: ${meal} marked as "${status}" for ${slot}`);
-      setTimeout(() => setSuccessMsg(""), 4000);
-    } catch {
-      setError("Network error while saving response. Please try again.");
+      setError("Server is waking up. Wait 10 seconds and click Confirm again.");
     } finally {
       setLoading(false);
     }
@@ -136,25 +201,39 @@ export default function App() {
   const handleToggleStatus = async (item) => {
     const id = item._id || item.id;
     const updatedStatus = item.status === "Eating" ? "Skipping" : "Eating";
-    try {
-      const res = await fetch(`${endpoint}/${id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...item, status: updatedStatus }),
-      });
-      if (!res.ok) throw new Error("Update failed");
-      setResponses((prev) =>
-        prev.map((r) => ((r._id || r.id) === id ? { ...r, status: updatedStatus } : r))
-      );
-    } catch {
-      setError("Unable to update status right now.");
+    const base = endpoint || `${API_BASE}/api/responses`;
+
+    const attempts = [
+      { url: `${base}/${id}`, method: "PUT", body: { ...item, status: updatedStatus } },
+      { url: `${base}/${id}`, method: "PATCH", body: { status: updatedStatus } },
+      { url: `${base}/${id}/toggle`, method: "PUT", body: { status: updatedStatus } },
+    ];
+
+    for (const req of attempts) {
+      try {
+        const res = await fetch(req.url, {
+          method: req.method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(req.body),
+        });
+        if (res.ok) {
+          setResponses((prev) =>
+            prev.map((r) => ((r._id || r.id) === id ? { ...r, status: updatedStatus } : r))
+          );
+          return;
+        }
+      } catch {
+        // Try next method
+      }
     }
+    setError("Unable to update status right now.");
   };
 
   const handleDelete = async (item) => {
     const id = item._id || item.id;
+    const base = endpoint || `${API_BASE}/api/responses`;
     try {
-      const res = await fetch(`${endpoint}/${id}`, { method: "DELETE" });
+      const res = await fetch(`${base}/${id}`, { method: "DELETE" });
       if (!res.ok) throw new Error("Delete failed");
       setResponses((prev) => prev.filter((r) => (r._id || r.id) !== id));
     } catch {
@@ -181,12 +260,10 @@ export default function App() {
   );
   const peakSlotLabel = peakObj.count > 0 ? peakObj.slot : "No rush yet";
 
-  // Student's own entries
   const myEntries = responses.filter(
     (r) => (r.usn || "").toUpperCase() === currentUser.usn
   );
 
-  // Filtered entries for Staff table
   const filteredStaffEntries = responses.filter(
     (r) =>
       (r.name || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -200,7 +277,6 @@ export default function App() {
         body { margin: 0; background: #f1f5f9; color: #0f172a; }
         .mm-app { min-height: 100vh; display: flex; flex-direction: column; }
 
-        /* Top Navigation Bar */
         .mm-nav {
           background: linear-gradient(135deg, #0f766e 0%, #115e59 100%);
           color: #ffffff; padding: 14px 24px;
@@ -229,7 +305,6 @@ export default function App() {
 
         .mm-container { max-width: 1140px; width: 100%; margin: 0 auto; padding: 24px 16px 48px; }
 
-        /* Portal Selection / Login Screen */
         .mm-hero { text-align: center; max-width: 680px; margin: 10px auto 28px; }
         .mm-hero h1 { font-size: 1.9rem; font-weight: 800; color: #0f172a; margin: 0 0 8px; }
         .mm-hero p { font-size: 0.98rem; color: #475569; margin: 0; line-height: 1.5; }
@@ -254,7 +329,6 @@ export default function App() {
         .mm-portal-card h2 { margin: 0 0 8px; font-size: 1.35rem; color: #0f172a; }
         .mm-portal-desc { font-size: 0.88rem; color: #475569; margin: 0 0 18px; line-height: 1.45; }
 
-        /* Forms & Inputs */
         .mm-label { display: block; font-size: 0.84rem; font-weight: 700; color: #334155; margin: 12px 0 5px; }
         .mm-input, .mm-select {
           width: 100%; padding: 10px 12px; border: 1.5px solid #cbd5e1; border-radius: 8px;
@@ -276,7 +350,6 @@ export default function App() {
           padding: 7px 10px; border-radius: 6px; border: 1px dashed #94a3b8; text-align: center;
         }
 
-        /* Alerts */
         .mm-alert-err {
           background: #fee2e2; color: #b91c1c; padding: 10px 14px; border-radius: 8px;
           font-size: 0.88rem; font-weight: 600; margin-bottom: 16px; text-align: center;
@@ -286,7 +359,6 @@ export default function App() {
           font-size: 0.88rem; font-weight: 600; margin-bottom: 16px; text-align: center;
         }
 
-        /* Dashboard Cards & Grids */
         .mm-meal-tabs { display: flex; justify-content: center; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
         .mm-meal-pill {
           padding: 8px 18px; border-radius: 999px; border: 1.5px solid #cbd5e1;
@@ -325,7 +397,6 @@ export default function App() {
         .mm-status-btn.active-eat { background: #0f766e; color: #ffffff; border-color: #0f766e; }
         .mm-status-btn.active-skip { background: #d97706; color: #ffffff; border-color: #d97706; }
 
-        /* Crowd Bars */
         .mm-slot-item { margin-bottom: 16px; }
         .mm-slot-top {
           display: flex; justify-content: space-between; align-items: center;
@@ -334,7 +405,6 @@ export default function App() {
         .mm-bar-bg { width: 100%; height: 10px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
         .mm-bar-fill { height: 100%; background: #0f766e; border-radius: 999px; transition: width 0.3s ease; }
 
-        /* Table */
         .mm-table-wrap { overflow-x: auto; }
         table.mm-table { width: 100%; border-collapse: collapse; font-size: 0.87rem; }
         .mm-table th, .mm-table td { padding: 10px 8px; border-bottom: 1px solid #e2e8f0; text-align: left; white-space: nowrap; }
@@ -350,7 +420,6 @@ export default function App() {
         .mm-act-del { background: #fee2e2; color: #b91c1c; }
       `}</style>
 
-      {/* Top Navigation Header */}
       <nav className="mm-nav">
         <div className="mm-brand">
           <div className="mm-logo-badge">MM</div>
@@ -375,9 +444,6 @@ export default function App() {
       </nav>
 
       <main className="mm-container">
-        {/* =========================================================
-            PAGE 1: ROLE-BASED LOGIN PORTAL (STUDENT vs MESS STAFF)
-           ========================================================= */}
         {page === "login" && (
           <>
             <div className="mm-hero">
@@ -388,10 +454,13 @@ export default function App() {
               </p>
             </div>
 
-            {loginError && <div className="mm-alert-err" style={{ maxWidth: 860, margin: "0 auto 18px" }}>{loginError}</div>}
+            {loginError && (
+              <div className="mm-alert-err" style={{ maxWidth: 860, margin: "0 auto 18px" }}>
+                {loginError}
+              </div>
+            )}
 
             <div className="mm-portal-grid">
-              {/* Student Portal Login Card */}
               <div className="mm-portal-card">
                 <div>
                   <span className="mm-role-tag">Hostel Resident Access</span>
@@ -427,7 +496,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Mess Staff / Warden Login Card */}
               <div className="mm-portal-card staff">
                 <div>
                   <span className="mm-role-tag">Kitchen & Warden Access</span>
@@ -461,9 +529,6 @@ export default function App() {
           </>
         )}
 
-        {/* =========================================================
-            PAGE 2: DEDICATED STUDENT PORTAL
-           ========================================================= */}
         {page === "student" && (
           <>
             <div className="mm-meal-tabs">
@@ -480,7 +545,6 @@ export default function App() {
             </div>
 
             <div className="mm-grid">
-              {/* Student Meal Booking Form */}
               <div className="mm-card">
                 <h3>Book Your {meal} Slot</h3>
                 {error && <div className="mm-alert-err">{error}</div>}
@@ -533,7 +597,6 @@ export default function App() {
                 </form>
               </div>
 
-              {/* Crowd Predictor + Student's Own Submissions */}
               <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
                 <div className="mm-card">
                   <h3>Live Dining Crowd Predictor ({meal})</h3>
@@ -613,9 +676,6 @@ export default function App() {
           </>
         )}
 
-        {/* =========================================================
-            PAGE 3: DEDICATED MESS STAFF & ADMIN DASHBOARD
-           ========================================================= */}
         {page === "staff" && (
           <>
             <div className="mm-meal-tabs">
@@ -631,7 +691,6 @@ export default function App() {
               ))}
             </div>
 
-            {/* Kitchen Prep KPIs */}
             <section className="mm-stats">
               <div className="mm-stat-card">
                 <div className="mm-stat-val">{eatingEntries.length} Plates</div>
@@ -652,7 +711,6 @@ export default function App() {
             </section>
 
             <div className="mm-grid">
-              {/* Kitchen Batch Preparation Schedule */}
               <div className="mm-card">
                 <h3>Batch Cooking Forecast ({meal})</h3>
                 <p style={{ fontSize: "0.85rem", color: "#475569", marginTop: "-6px", marginBottom: "16px" }}>
@@ -674,7 +732,6 @@ export default function App() {
                 ))}
               </div>
 
-              {/* Staff Admin CRUD Table */}
               <div className="mm-card">
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 14, flexWrap: "wrap" }}>
                   <h3 style={{ margin: 0 }}>All Student Attendance Records</h3>
