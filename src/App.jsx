@@ -1,8 +1,6 @@
 import { useState, useEffect } from "react";
 
 const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:5000").replace(/\/$/, "");
-// Note: If your backend route uses /api/meals instead of /api/responses, update the path below:
-const ENDPOINT = `${API_BASE}/api/responses`;
 
 const MEAL_SLOTS = {
   Breakfast: ["7:30 AM - 8:00 AM", "8:00 AM - 8:30 AM", "8:30 AM - 9:00 AM"],
@@ -10,57 +8,111 @@ const MEAL_SLOTS = {
   Dinner: ["7:30 PM - 8:00 PM", "8:00 PM - 8:30 PM", "8:30 PM - 9:00 PM"],
 };
 
+const STAFF_PIN = "1234";
+
 export default function App() {
-  const [activeView, setActiveView] = useState("student"); // "student" | "staff"
+  // Navigation state: "login" | "student" | "staff"
+  const [page, setPage] = useState("login");
+  const [endpoint, setEndpoint] = useState(`${API_BASE}/api/responses`);
+
+  // Login inputs
+  const [studentNameInput, setStudentNameInput] = useState("");
+  const [studentUsnInput, setStudentUsnInput] = useState("");
+  const [staffPinInput, setStaffPinInput] = useState("");
+  const [loginError, setLoginError] = useState("");
+
+  // Logged-in student session
+  const [currentUser, setCurrentUser] = useState({ name: "", usn: "" });
+
+  // Meal booking & database records
   const [responses, setResponses] = useState([]);
-  const [name, setName] = useState("");
-  const [usn, setUsn] = useState("");
   const [meal, setMeal] = useState("Lunch");
   const [status, setStatus] = useState("Eating");
   const [slot, setSlot] = useState(MEAL_SLOTS.Lunch[0]);
+  const [searchTerm, setSearchTerm] = useState("");
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
   const [loading, setLoading] = useState(false);
 
+  // Auto-detect working backend route (/api/responses or /api/meals) and load records
   const fetchResponses = async () => {
-    try {
-      const res = await fetch(ENDPOINT);
-      if (!res.ok) throw new Error("Failed to fetch");
-      const data = await res.json();
-      setResponses(Array.isArray(data) ? data : data.responses || data.data || []);
-      setError("");
-    } catch {
-      setError("Network error while connecting to server.");
+    const candidates = [`${API_BASE}/api/responses`, `${API_BASE}/api/meals`];
+    for (const url of candidates) {
+      try {
+        const res = await fetch(url);
+        if (res.ok) {
+          const data = await res.json();
+          setEndpoint(url);
+          setResponses(Array.isArray(data) ? data : data.responses || data.data || []);
+          setError("");
+          return;
+        }
+      } catch {
+        // Try next candidate
+      }
     }
+    setError("Server is waking up. Please wait a few seconds and refresh.");
   };
 
   useEffect(() => {
     fetchResponses();
   }, []);
 
+  // Student Login Handler
+  const handleStudentLogin = (e) => {
+    e.preventDefault();
+    if (!studentNameInput.trim() || !studentUsnInput.trim()) {
+      setLoginError("Please enter both your Student Name and USN.");
+      return;
+    }
+    setCurrentUser({
+      name: studentNameInput.trim(),
+      usn: studentUsnInput.trim().toUpperCase(),
+    });
+    setLoginError("");
+    setError("");
+    setSuccessMsg("");
+    setPage("student");
+  };
+
+  // Staff Login Handler
+  const handleStaffLogin = (e) => {
+    e.preventDefault();
+    if (staffPinInput.trim() !== STAFF_PIN) {
+      setLoginError("Invalid Staff PIN. Use demo PIN: 1234");
+      return;
+    }
+    setLoginError("");
+    setError("");
+    setSuccessMsg("");
+    setPage("staff");
+  };
+
+  const handleLogout = () => {
+    setPage("login");
+    setLoginError("");
+    setError("");
+    setSuccessMsg("");
+  };
+
   const handleMealChange = (selectedMeal) => {
     setMeal(selectedMeal);
     setSlot(MEAL_SLOTS[selectedMeal][0]);
   };
 
-  const handleSubmit = async (e) => {
+  const handleSubmitMeal = async (e) => {
     e.preventDefault();
-    if (!name.trim() || !usn.trim()) {
-      setError("Please enter both Student Name and USN.");
-      return;
-    }
-
     setLoading(true);
     setError("");
     setSuccessMsg("");
 
     try {
-      const res = await fetch(ENDPOINT, {
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: name.trim(),
-          usn: usn.trim().toUpperCase(),
+          name: currentUser.name,
+          usn: currentUser.usn,
           meal,
           status,
           slot,
@@ -72,12 +124,10 @@ export default function App() {
       const newItem = saved.response || saved.data || saved;
 
       setResponses((prev) => [newItem, ...prev]);
-      setName("");
-      setUsn("");
-      setSuccessMsg(`Meal response saved for ${meal} (${status})!`);
+      setSuccessMsg(`Confirmed: ${meal} marked as "${status}" for ${slot}`);
       setTimeout(() => setSuccessMsg(""), 4000);
     } catch {
-      setError("Network error while saving response.");
+      setError("Network error while saving response. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -87,7 +137,7 @@ export default function App() {
     const id = item._id || item.id;
     const updatedStatus = item.status === "Eating" ? "Skipping" : "Eating";
     try {
-      const res = await fetch(`${ENDPOINT}/${id}`, {
+      const res = await fetch(`${endpoint}/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...item, status: updatedStatus }),
@@ -97,25 +147,26 @@ export default function App() {
         prev.map((r) => ((r._id || r.id) === id ? { ...r, status: updatedStatus } : r))
       );
     } catch {
-      setError("Network error while updating status.");
+      setError("Unable to update status right now.");
     }
   };
 
   const handleDelete = async (item) => {
     const id = item._id || item.id;
     try {
-      const res = await fetch(`${ENDPOINT}/${id}`, { method: "DELETE" });
+      const res = await fetch(`${endpoint}/${id}`, { method: "DELETE" });
       if (!res.ok) throw new Error("Delete failed");
       setResponses((prev) => prev.filter((r) => (r._id || r.id) !== id));
     } catch {
-      setError("Network error while deleting entry.");
+      setError("Unable to delete record right now.");
     }
   };
 
-  // Calculations for the currently selected meal
+  // Analytics & Slot Crowd Data
   const mealEntries = responses.filter((r) => r.meal === meal);
   const eatingEntries = mealEntries.filter((r) => r.status === "Eating");
   const skippingEntries = mealEntries.filter((r) => r.status === "Skipping");
+  const estimatedKgSaved = (skippingEntries.length * 0.35).toFixed(2);
 
   const currentSlots = MEAL_SLOTS[meal];
   const slotCounts = currentSlots.map((s) => ({
@@ -126,351 +177,577 @@ export default function App() {
   const maxCount = Math.max(...slotCounts.map((s) => s.count), 1);
   const peakObj = slotCounts.reduce(
     (best, curr) => (curr.count > best.count ? curr : best),
-    { slot: "No crowd yet", count: 0 }
+    { slot: "No rush yet", count: 0 }
   );
-  const peakSlotLabel = peakObj.count > 0 ? peakObj.slot : "No crowd yet";
+  const peakSlotLabel = peakObj.count > 0 ? peakObj.slot : "No rush yet";
+
+  // Student's own entries
+  const myEntries = responses.filter(
+    (r) => (r.usn || "").toUpperCase() === currentUser.usn
+  );
+
+  // Filtered entries for Staff table
+  const filteredStaffEntries = responses.filter(
+    (r) =>
+      (r.name || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (r.usn || "").toLowerCase().includes(searchTerm.toLowerCase())
+  );
 
   return (
-    <div className="mm-page">
+    <div className="mm-app">
       <style>{`
         * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; }
         body { margin: 0; background: #f1f5f9; color: #0f172a; }
-        .mm-page { max-width: 1120px; margin: 0 auto; padding: 18px 16px 40px; }
-        .mm-header {
-          background: #0f766e; color: #fff; text-align: center;
-          padding: 22px 16px; border-radius: 12px;
-          box-shadow: 0 4px 12px rgba(15, 118, 110, 0.2);
-        }
-        .mm-header h1 { margin: 0; font-size: 2rem; font-weight: 800; letter-spacing: -0.5px; }
-        .mm-header p { margin: 6px 0 0; font-size: 0.95rem; opacity: 0.92; }
+        .mm-app { min-height: 100vh; display: flex; flex-direction: column; }
 
-        .mm-role-bar {
-          display: flex; justify-content: center; align-items: center; gap: 10px;
-          margin: 16px auto 20px; background: #e2e8f0; padding: 6px;
-          border-radius: 10px; width: fit-content;
+        /* Top Navigation Bar */
+        .mm-nav {
+          background: linear-gradient(135deg, #0f766e 0%, #115e59 100%);
+          color: #ffffff; padding: 14px 24px;
+          display: flex; justify-content: space-between; align-items: center;
+          flex-wrap: wrap; gap: 12px;
+          box-shadow: 0 3px 12px rgba(15, 118, 110, 0.22);
         }
-        .mm-role-btn {
-          border: none; padding: 10px 22px; border-radius: 8px; font-weight: 700;
-          font-size: 0.92rem; cursor: pointer; transition: all 0.2s;
-          background: transparent; color: #334155;
+        .mm-brand { display: flex; align-items: center; gap: 10px; }
+        .mm-logo-badge {
+          background: rgba(255,255,255,0.18); padding: 6px 11px; border-radius: 8px;
+          font-weight: 800; font-size: 1.05rem; letter-spacing: 0.5px;
         }
-        .mm-role-btn.active {
-          background: #0f766e; color: #fff; box-shadow: 0 2px 6px rgba(0,0,0,0.12);
-        }
+        .mm-brand-title { font-size: 1.35rem; font-weight: 800; color: #ffffff; margin: 0; }
+        .mm-brand-sub { font-size: 0.78rem; color: #ccfbf1; margin: 0; }
 
-        .mm-stats {
-          display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-          gap: 16px; margin-bottom: 20px;
+        .mm-nav-right { display: flex; align-items: center; gap: 12px; }
+        .mm-user-pill {
+          background: rgba(255,255,255,0.16); padding: 6px 14px; border-radius: 999px;
+          font-size: 0.85rem; font-weight: 600; color: #ffffff;
         }
-        .mm-stat-card {
-          background: #fff; border-radius: 10px; padding: 18px; text-align: center;
-          box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06); border-left: 5px solid #0f766e;
+        .mm-logout-btn {
+          background: #ffffff; color: #0f766e; border: none; padding: 8px 16px;
+          border-radius: 8px; font-weight: 700; font-size: 0.85rem; cursor: pointer;
         }
-        .mm-stat-card.orange { border-left-color: #d97706; }
-        .mm-stat-card.blue { border-left-color: #2563eb; }
-        .mm-stat-val { font-size: 1.75rem; font-weight: 800; color: #0f172a; }
-        .mm-stat-lbl { font-size: 0.88rem; color: #475569; margin-top: 4px; font-weight: 600; }
+        .mm-logout-btn:hover { background: #f0fdfa; }
 
-        .mm-grid { display: grid; grid-template-columns: 1fr 1.35fr; gap: 20px; }
-        .mm-grid.single { grid-template-columns: 1fr; }
-        @media (max-width: 820px) { .mm-grid { grid-template-columns: 1fr; } }
+        .mm-container { max-width: 1140px; width: 100%; margin: 0 auto; padding: 24px 16px 48px; }
 
-        .mm-card {
-          background: #fff; border-radius: 12px; padding: 22px;
-          box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
-        }
-        .mm-card h2 { margin: 0 0 16px; font-size: 1.2rem; text-align: center; color: #0f172a; }
+        /* Portal Selection / Login Screen */
+        .mm-hero { text-align: center; max-width: 680px; margin: 10px auto 28px; }
+        .mm-hero h1 { font-size: 1.9rem; font-weight: 800; color: #0f172a; margin: 0 0 8px; }
+        .mm-hero p { font-size: 0.98rem; color: #475569; margin: 0; line-height: 1.5; }
 
-        .mm-alert-err {
-          background: #fee2e2; color: #b91c1c; padding: 10px 12px; border-radius: 8px;
-          font-size: 0.88rem; text-align: center; margin-bottom: 14px; font-weight: 600;
+        .mm-portal-grid {
+          display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+          gap: 24px; max-width: 860px; margin: 0 auto;
         }
-        .mm-alert-ok {
-          background: #dcfce7; color: #15803d; padding: 10px 12px; border-radius: 8px;
-          font-size: 0.88rem; text-align: center; margin-bottom: 14px; font-weight: 600;
+        .mm-portal-card {
+          background: #ffffff; border-radius: 14px; padding: 28px 24px;
+          box-shadow: 0 6px 20px rgba(15, 23, 42, 0.07);
+          border-top: 5px solid #0f766e;
+          display: flex; flex-direction: column; justify-content: space-between;
         }
+        .mm-portal-card.staff { border-top-color: #1d4ed8; }
+        .mm-role-tag {
+          display: inline-block; width: fit-content; padding: 4px 12px; border-radius: 999px;
+          font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;
+          background: #ccfbf1; color: #0f766e; margin-bottom: 10px;
+        }
+        .mm-portal-card.staff .mm-role-tag { background: #dbeafe; color: #1d4ed8; }
+        .mm-portal-card h2 { margin: 0 0 8px; font-size: 1.35rem; color: #0f172a; }
+        .mm-portal-desc { font-size: 0.88rem; color: #475569; margin: 0 0 18px; line-height: 1.45; }
 
-        .mm-label { display: block; font-weight: 700; font-size: 0.88rem; margin: 12px 0 6px; text-align: center; }
+        /* Forms & Inputs */
+        .mm-label { display: block; font-size: 0.84rem; font-weight: 700; color: #334155; margin: 12px 0 5px; }
         .mm-input, .mm-select {
-          width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px;
-          font-size: 0.95rem; outline: none; background: #fff;
+          width: 100%; padding: 10px 12px; border: 1.5px solid #cbd5e1; border-radius: 8px;
+          font-size: 0.94rem; outline: none; background: #ffffff; color: #0f172a;
         }
         .mm-input:focus, .mm-select:focus { border-color: #0f766e; }
 
+        .mm-btn-primary {
+          width: 100%; margin-top: 18px; padding: 12px; border: none; border-radius: 8px;
+          background: #0f766e; color: #ffffff; font-size: 0.96rem; font-weight: 700; cursor: pointer;
+        }
+        .mm-btn-primary:hover { background: #0d655e; }
+        .mm-btn-primary.blue { background: #1d4ed8; }
+        .mm-btn-primary.blue:hover { background: #1e40af; }
+        .mm-btn-primary:disabled { opacity: 0.65; cursor: not-allowed; }
+
+        .mm-pin-hint {
+          margin-top: 10px; font-size: 0.8rem; color: #475569; background: #f8fafc;
+          padding: 7px 10px; border-radius: 6px; border: 1px dashed #94a3b8; text-align: center;
+        }
+
+        /* Alerts */
+        .mm-alert-err {
+          background: #fee2e2; color: #b91c1c; padding: 10px 14px; border-radius: 8px;
+          font-size: 0.88rem; font-weight: 600; margin-bottom: 16px; text-align: center;
+        }
+        .mm-alert-ok {
+          background: #dcfce7; color: #15803d; padding: 10px 14px; border-radius: 8px;
+          font-size: 0.88rem; font-weight: 600; margin-bottom: 16px; text-align: center;
+        }
+
+        /* Dashboard Cards & Grids */
+        .mm-meal-tabs { display: flex; justify-content: center; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
+        .mm-meal-pill {
+          padding: 8px 18px; border-radius: 999px; border: 1.5px solid #cbd5e1;
+          background: #ffffff; font-weight: 700; font-size: 0.88rem; cursor: pointer; color: #334155;
+        }
+        .mm-meal-pill.active { background: #0f766e; color: #ffffff; border-color: #0f766e; }
+
+        .mm-stats {
+          display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+          gap: 16px; margin-bottom: 22px;
+        }
+        .mm-stat-card {
+          background: #ffffff; border-radius: 12px; padding: 18px 16px;
+          box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06); border-left: 5px solid #0f766e;
+        }
+        .mm-stat-card.amber { border-left-color: #d97706; }
+        .mm-stat-card.blue { border-left-color: #1d4ed8; }
+        .mm-stat-card.purple { border-left-color: #7c3aed; }
+        .mm-stat-val { font-size: 1.5rem; font-weight: 800; color: #0f172a; word-break: break-word; }
+        .mm-stat-lbl { font-size: 0.84rem; color: #475569; margin-top: 4px; font-weight: 600; }
+
+        .mm-grid { display: grid; grid-template-columns: 1fr 1.25fr; gap: 20px; }
+        @media (max-width: 840px) { .mm-grid { grid-template-columns: 1fr; } }
+
+        .mm-card {
+          background: #ffffff; border-radius: 12px; padding: 22px;
+          box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+        }
+        .mm-card h3 { margin: 0 0 14px; font-size: 1.15rem; color: #0f172a; }
+
         .mm-toggle-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
         .mm-status-btn {
-          padding: 10px; border-radius: 8px; border: 1px solid #cbd5e1;
-          background: #fff; font-weight: 700; cursor: pointer; font-size: 0.92rem;
+          padding: 11px; border-radius: 8px; border: 1.5px solid #cbd5e1;
+          background: #ffffff; font-weight: 700; cursor: pointer; font-size: 0.92rem; color: #334155;
         }
-        .mm-status-btn.active { background: #0f766e; color: #fff; border-color: #0f766e; }
+        .mm-status-btn.active-eat { background: #0f766e; color: #ffffff; border-color: #0f766e; }
+        .mm-status-btn.active-skip { background: #d97706; color: #ffffff; border-color: #d97706; }
 
-        .mm-submit {
-          width: 100%; margin-top: 18px; padding: 12px; border: none; border-radius: 8px;
-          background: #0f766e; color: #fff; font-size: 1rem; font-weight: 700; cursor: pointer;
+        /* Crowd Bars */
+        .mm-slot-item { margin-bottom: 16px; }
+        .mm-slot-top {
+          display: flex; justify-content: space-between; align-items: center;
+          font-size: 0.88rem; margin-bottom: 6px; font-weight: 600; gap: 8px;
         }
-        .mm-submit:hover { background: #0d655e; }
-        .mm-submit:disabled { opacity: 0.65; cursor: not-allowed; }
-
-        .mm-slot-item { margin-bottom: 14px; }
-        .mm-slot-top { display: flex; justify-content: space-between; font-size: 0.9rem; margin-bottom: 6px; font-weight: 600; }
         .mm-bar-bg { width: 100%; height: 10px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
         .mm-bar-fill { height: 100%; background: #0f766e; border-radius: 999px; transition: width 0.3s ease; }
 
-        .mm-meal-tabs { display: flex; justify-content: center; gap: 8px; margin-bottom: 16px; }
-        .mm-meal-pill {
-          padding: 6px 14px; border-radius: 999px; border: 1px solid #cbd5e1;
-          background: #f8fafc; font-weight: 600; font-size: 0.85rem; cursor: pointer;
-        }
-        .mm-meal-pill.active { background: #0f766e; color: #fff; border-color: #0f766e; }
-
-        .mm-table-wrap { overflow-x: auto; margin-top: 10px; }
-        table.mm-table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
-        .mm-table th, .mm-table td { padding: 10px 8px; border-bottom: 1px solid #e2e8f0; text-align: left; }
-        .mm-table th { color: #334155; font-weight: 700; background: #f8fafc; }
-        .mm-badge {
-          padding: 3px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;
-        }
+        /* Table */
+        .mm-table-wrap { overflow-x: auto; }
+        table.mm-table { width: 100%; border-collapse: collapse; font-size: 0.87rem; }
+        .mm-table th, .mm-table td { padding: 10px 8px; border-bottom: 1px solid #e2e8f0; text-align: left; white-space: nowrap; }
+        .mm-table th { background: #f8fafc; color: #334155; font-weight: 700; }
+        .mm-badge { padding: 3px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; }
         .mm-badge.eat { background: #ccfbf1; color: #0f766e; }
         .mm-badge.skip { background: #fef3c7; color: #b45309; }
         .mm-act-btn {
-          border: none; padding: 5px 9px; border-radius: 6px; font-size: 0.78rem;
-          font-weight: 700; cursor: pointer; margin-right: 5px;
+          border: none; padding: 5px 10px; border-radius: 6px; font-size: 0.78rem;
+          font-weight: 700; cursor: pointer; margin-right: 6px;
         }
         .mm-act-switch { background: #e0f2fe; color: #0369a1; }
         .mm-act-del { background: #fee2e2; color: #b91c1c; }
       `}</style>
 
-      <header className="mm-header">
-        <h1>MessMate</h1>
-        <p>Hostel Food-Waste Reduction & Dining Crowd Predictor</p>
-      </header>
-
-      {/* Role Switcher: Separates Student Portal from Mess Staff Dashboard */}
-      <div className="mm-role-bar">
-        <button
-          type="button"
-          className={`mm-role-btn ${activeView === "student" ? "active" : ""}`}
-          onClick={() => setActiveView("student")}
-        >
-          Student View
-        </button>
-        <button
-          type="button"
-          className={`mm-role-btn ${activeView === "staff" ? "active" : ""}`}
-          onClick={() => setActiveView("staff")}
-        >
-          Mess Staff View
-        </button>
-      </div>
-
-      {/* STAFF VIEW: Kitchen Prep Stats + Crowd Forecast + Student CRUD Table */}
-      {activeView === "staff" && (
-        <>
-          <div className="mm-meal-tabs">
-            {Object.keys(MEAL_SLOTS).map((m) => (
-              <button
-                key={m}
-                type="button"
-                className={`mm-meal-pill ${meal === m ? "active" : ""}`}
-                onClick={() => handleMealChange(m)}
-              >
-                {m}
-              </button>
-            ))}
+      {/* Top Navigation Header */}
+      <nav className="mm-nav">
+        <div className="mm-brand">
+          <div className="mm-logo-badge">MM</div>
+          <div>
+            <h1 className="mm-brand-title">MessMate</h1>
+            <p className="mm-brand-sub">Smart Hostel Dining & Food-Waste Reduction Portal</p>
           </div>
+        </div>
 
-          <section className="mm-stats">
-            <div className="mm-stat-card">
-              <div className="mm-stat-val">{eatingEntries.length}</div>
-              <div className="mm-stat-lbl">Students Eating ({meal})</div>
-            </div>
-            <div className="mm-stat-card orange">
-              <div className="mm-stat-val">{skippingEntries.length}</div>
-              <div className="mm-stat-lbl">Meals Saved (Skipped)</div>
-            </div>
-            <div className="mm-stat-card blue">
-              <div className="mm-stat-val" style={{ fontSize: "1.25rem" }}>{peakSlotLabel}</div>
-              <div className="mm-stat-lbl">Peak Rush Slot</div>
-            </div>
-          </section>
+        {page !== "login" && (
+          <div className="mm-nav-right">
+            <span className="mm-user-pill">
+              {page === "student"
+                ? `Student: ${currentUser.name} (${currentUser.usn})`
+                : "Role: Mess Manager / Staff"}
+            </span>
+            <button type="button" className="mm-logout-btn" onClick={handleLogout}>
+              Switch Portal / Logout
+            </button>
+          </div>
+        )}
+      </nav>
 
-          <div className="mm-grid">
-            <div className="mm-card">
-              <h2>Slot Crowd Forecast ({meal})</h2>
-              {slotCounts.map((item) => (
-                <div key={item.slot} className="mm-slot-item">
-                  <div className="mm-slot-top">
-                    <span>{item.slot}</span>
-                    <span>{item.count} {item.count === 1 ? "student" : "students"}</span>
-                  </div>
-                  <div className="mm-bar-bg">
-                    <div
-                      className="mm-bar-fill"
-                      style={{ width: `${(item.count / maxCount) * 100}%` }}
+      <main className="mm-container">
+        {/* =========================================================
+            PAGE 1: ROLE-BASED LOGIN PORTAL (STUDENT vs MESS STAFF)
+           ========================================================= */}
+        {page === "login" && (
+          <>
+            <div className="mm-hero">
+              <h1>Select Your Access Portal</h1>
+              <p>
+                Separate role-based access for hostel residents and kitchen staff to eliminate
+                food wastage and prevent dining hall rush hours.
+              </p>
+            </div>
+
+            {loginError && <div className="mm-alert-err" style={{ maxWidth: 860, margin: "0 auto 18px" }}>{loginError}</div>}
+
+            <div className="mm-portal-grid">
+              {/* Student Portal Login Card */}
+              <div className="mm-portal-card">
+                <div>
+                  <span className="mm-role-tag">Hostel Resident Access</span>
+                  <h2>Student Portal</h2>
+                  <p className="mm-portal-desc">
+                    Mark whether you are eating or skipping upcoming meals, check live dining
+                    crowd levels, and book a low-rush arrival slot.
+                  </p>
+
+                  <form onSubmit={handleStudentLogin}>
+                    <label className="mm-label">Student Full Name</label>
+                    <input
+                      className="mm-input"
+                      type="text"
+                      placeholder="e.g., Kajal Sah"
+                      value={studentNameInput}
+                      onChange={(e) => setStudentNameInput(e.target.value)}
                     />
-                  </div>
+
+                    <label className="mm-label">University Seat Number (USN)</label>
+                    <input
+                      className="mm-input"
+                      type="text"
+                      placeholder="e.g., 1AT24CS086"
+                      value={studentUsnInput}
+                      onChange={(e) => setStudentUsnInput(e.target.value)}
+                    />
+
+                    <button type="submit" className="mm-btn-primary">
+                      Enter Student Portal →
+                    </button>
+                  </form>
                 </div>
+              </div>
+
+              {/* Mess Staff / Warden Login Card */}
+              <div className="mm-portal-card staff">
+                <div>
+                  <span className="mm-role-tag">Kitchen & Warden Access</span>
+                  <h2>Mess Staff Dashboard</h2>
+                  <p className="mm-portal-desc">
+                    View exact confirmed plate counts before cooking, track food saved, monitor
+                    slot-wise batch demand, and manage student attendance logs.
+                  </p>
+
+                  <form onSubmit={handleStaffLogin}>
+                    <label className="mm-label">Staff / Warden Access PIN</label>
+                    <input
+                      className="mm-input"
+                      type="password"
+                      placeholder="Enter 4-digit staff PIN"
+                      value={staffPinInput}
+                      onChange={(e) => setStaffPinInput(e.target.value)}
+                    />
+
+                    <button type="submit" className="mm-btn-primary blue">
+                      Enter Mess Staff Dashboard →
+                    </button>
+                  </form>
+                </div>
+
+                <div className="mm-pin-hint">
+                  Demo Evaluator PIN: <strong>1234</strong>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* =========================================================
+            PAGE 2: DEDICATED STUDENT PORTAL
+           ========================================================= */}
+        {page === "student" && (
+          <>
+            <div className="mm-meal-tabs">
+              {Object.keys(MEAL_SLOTS).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`mm-meal-pill ${meal === m ? "active" : ""}`}
+                  onClick={() => handleMealChange(m)}
+                >
+                  {m}
+                </button>
               ))}
             </div>
 
-            <div className="mm-card">
-              <h2>Live Student Log (Staff CRUD)</h2>
-              {error && <div className="mm-alert-err">{error}</div>}
-              <div className="mm-table-wrap">
-                <table className="mm-table">
-                  <thead>
-                    <tr>
-                      <th>Name</th>
-                      <th>USN</th>
-                      <th>Meal</th>
-                      <th>Status</th>
-                      <th>Slot</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {responses.length === 0 ? (
-                      <tr>
-                        <td colSpan="6" style={{ textAlign: "center", color: "#64748b", padding: "18px" }}>
-                          No responses yet. Switch to Student View to add one!
-                        </td>
-                      </tr>
-                    ) : (
-                      responses.map((item) => (
-                        <tr key={item._id || item.id}>
-                          <td>{item.name}</td>
-                          <td>{item.usn}</td>
-                          <td>{item.meal}</td>
-                          <td>
-                            <span className={`mm-badge ${item.status === "Eating" ? "eat" : "skip"}`}>
-                              {item.status}
-                            </span>
-                          </td>
-                          <td>{item.slot}</td>
-                          <td>
-                            <button
-                              type="button"
-                              className="mm-act-btn mm-act-switch"
-                              onClick={() => handleToggleStatus(item)}
-                            >
-                              Switch
-                            </button>
-                            <button
-                              type="button"
-                              className="mm-act-btn mm-act-del"
-                              onClick={() => handleDelete(item)}
-                            >
-                              Delete
-                            </button>
-                          </td>
+            <div className="mm-grid">
+              {/* Student Meal Booking Form */}
+              <div className="mm-card">
+                <h3>Book Your {meal} Slot</h3>
+                {error && <div className="mm-alert-err">{error}</div>}
+                {successMsg && <div className="mm-alert-ok">{successMsg}</div>}
+
+                <form onSubmit={handleSubmitMeal}>
+                  <label className="mm-label">Logged-in Student</label>
+                  <input
+                    className="mm-input"
+                    type="text"
+                    value={`${currentUser.name} (${currentUser.usn})`}
+                    disabled
+                    style={{ background: "#f8fafc", color: "#475569" }}
+                  />
+
+                  <label className="mm-label">Will you eat {meal} today?</label>
+                  <div className="mm-toggle-row">
+                    <button
+                      type="button"
+                      className={`mm-status-btn ${status === "Eating" ? "active-eat" : ""}`}
+                      onClick={() => setStatus("Eating")}
+                    >
+                      Eating in Mess
+                    </button>
+                    <button
+                      type="button"
+                      className={`mm-status-btn ${status === "Skipping" ? "active-skip" : ""}`}
+                      onClick={() => setStatus("Skipping")}
+                    >
+                      Skipping Meal
+                    </button>
+                  </div>
+
+                  <label className="mm-label">Preferred Arrival Time Slot</label>
+                  <select
+                    className="mm-select"
+                    value={slot}
+                    onChange={(e) => setSlot(e.target.value)}
+                  >
+                    {MEAL_SLOTS[meal].map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button type="submit" className="mm-btn-primary" disabled={loading}>
+                    {loading ? "Saving..." : "Confirm My Meal Choice"}
+                  </button>
+                </form>
+              </div>
+
+              {/* Crowd Predictor + Student's Own Submissions */}
+              <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+                <div className="mm-card">
+                  <h3>Live Dining Crowd Predictor ({meal})</h3>
+                  {slotCounts.map((item) => {
+                    const crowdTag =
+                      item.count === 0
+                        ? "No Queue"
+                        : item.count === peakObj.count && item.count > 1
+                        ? "Peak Rush"
+                        : "Moderate";
+                    return (
+                      <div key={item.slot} className="mm-slot-item">
+                        <div className="mm-slot-top">
+                          <span>{item.slot}</span>
+                          <span>
+                            {item.count} {item.count === 1 ? "student" : "students"} ({crowdTag})
+                          </span>
+                        </div>
+                        <div className="mm-bar-bg">
+                          <div
+                            className="mm-bar-fill"
+                            style={{ width: `${(item.count / maxCount) * 100}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="mm-card">
+                  <h3>My Meal Passes ({currentUser.usn})</h3>
+                  <div className="mm-table-wrap">
+                    <table className="mm-table">
+                      <thead>
+                        <tr>
+                          <th>Meal</th>
+                          <th>Status</th>
+                          <th>Slot</th>
+                          <th>Update</th>
                         </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
+                      </thead>
+                      <tbody>
+                        {myEntries.length === 0 ? (
+                          <tr>
+                            <td colSpan="4" style={{ textAlign: "center", color: "#64748b", padding: "14px" }}>
+                              No meal passes booked under {currentUser.usn} yet.
+                            </td>
+                          </tr>
+                        ) : (
+                          myEntries.map((item) => (
+                            <tr key={item._id || item.id}>
+                              <td>{item.meal}</td>
+                              <td>
+                                <span className={`mm-badge ${item.status === "Eating" ? "eat" : "skip"}`}>
+                                  {item.status}
+                                </span>
+                              </td>
+                              <td>{item.slot}</td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className="mm-act-btn mm-act-switch"
+                                  onClick={() => handleToggleStatus(item)}
+                                >
+                                  Switch Status
+                                </button>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
-        </>
-      )}
+          </>
+        )}
 
-      {/* STUDENT VIEW: Meal Booking Form + Live Crowd Forecast (No private student logs) */}
-      {activeView === "student" && (
-        <div className="mm-grid">
-          <div className="mm-card">
-            <h2>Mark Your Meal</h2>
-            {error && <div className="mm-alert-err">{error}</div>}
-            {successMsg && <div className="mm-alert-ok">{successMsg}</div>}
-
-            <form onSubmit={handleSubmit}>
-              <label className="mm-label">Student Name</label>
-              <input
-                className="mm-input"
-                type="text"
-                placeholder="e.g., Kajal Sah"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-
-              <label className="mm-label">USN</label>
-              <input
-                className="mm-input"
-                type="text"
-                placeholder="e.g., 1AT24CS086"
-                value={usn}
-                onChange={(e) => setUsn(e.target.value)}
-              />
-
-              <label className="mm-label">Select Meal</label>
-              <select
-                className="mm-select"
-                value={meal}
-                onChange={(e) => handleMealChange(e.target.value)}
-              >
-                <option value="Breakfast">Breakfast</option>
-                <option value="Lunch">Lunch</option>
-                <option value="Dinner">Dinner</option>
-              </select>
-
-              <label className="mm-label">Attendance Status</label>
-              <div className="mm-toggle-row">
+        {/* =========================================================
+            PAGE 3: DEDICATED MESS STAFF & ADMIN DASHBOARD
+           ========================================================= */}
+        {page === "staff" && (
+          <>
+            <div className="mm-meal-tabs">
+              {Object.keys(MEAL_SLOTS).map((m) => (
                 <button
+                  key={m}
                   type="button"
-                  className={`mm-status-btn ${status === "Eating" ? "active" : ""}`}
-                  onClick={() => setStatus("Eating")}
+                  className={`mm-meal-pill ${meal === m ? "active" : ""}`}
+                  onClick={() => handleMealChange(m)}
                 >
-                  Eating
+                  {m} Prep View
                 </button>
-                <button
-                  type="button"
-                  className={`mm-status-btn ${status === "Skipping" ? "active" : ""}`}
-                  onClick={() => setStatus("Skipping")}
-                >
-                  Skipping
-                </button>
+              ))}
+            </div>
+
+            {/* Kitchen Prep KPIs */}
+            <section className="mm-stats">
+              <div className="mm-stat-card">
+                <div className="mm-stat-val">{eatingEntries.length} Plates</div>
+                <div className="mm-stat-lbl">Confirmed to Cook ({meal})</div>
+              </div>
+              <div className="mm-stat-card amber">
+                <div className="mm-stat-val">{skippingEntries.length} Meals</div>
+                <div className="mm-stat-lbl">Skipped (~{estimatedKgSaved} kg food saved)</div>
+              </div>
+              <div className="mm-stat-card blue">
+                <div className="mm-stat-val" style={{ fontSize: "1.15rem" }}>{peakSlotLabel}</div>
+                <div className="mm-stat-lbl">Peak Dining Rush Window</div>
+              </div>
+              <div className="mm-stat-card purple">
+                <div className="mm-stat-val">{responses.length}</div>
+                <div className="mm-stat-lbl">Total Student Responses</div>
+              </div>
+            </section>
+
+            <div className="mm-grid">
+              {/* Kitchen Batch Preparation Schedule */}
+              <div className="mm-card">
+                <h3>Batch Cooking Forecast ({meal})</h3>
+                <p style={{ fontSize: "0.85rem", color: "#475569", marginTop: "-6px", marginBottom: "16px" }}>
+                  Prepare hot food batches according to expected slot arrivals:
+                </p>
+                {slotCounts.map((item) => (
+                  <div key={item.slot} className="mm-slot-item">
+                    <div className="mm-slot-top">
+                      <span>{item.slot}</span>
+                      <span>{item.count} {item.count === 1 ? "plate" : "plates"}</span>
+                    </div>
+                    <div className="mm-bar-bg">
+                      <div
+                        className="mm-bar-fill"
+                        style={{ width: `${(item.count / maxCount) * 100}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
               </div>
 
-              <label className="mm-label">Preferred Arrival Slot</label>
-              <select
-                className="mm-select"
-                value={slot}
-                onChange={(e) => setSlot(e.target.value)}
-              >
-                {MEAL_SLOTS[meal].map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
-
-              <button type="submit" className="mm-submit" disabled={loading}>
-                {loading ? "Saving..." : "Submit Response"}
-              </button>
-            </form>
-          </div>
-
-          <div className="mm-card">
-            <h2>Slot Crowd Forecast ({meal})</h2>
-            <p style={{ textAlign: "center", fontSize: "0.86rem", color: "#475569", marginTop: "-8px", marginBottom: "18px" }}>
-              Check live crowd levels before choosing your dining arrival slot.
-            </p>
-            {slotCounts.map((item) => (
-              <div key={item.slot} className="mm-slot-item">
-                <div className="mm-slot-top">
-                  <span>{item.slot}</span>
-                  <span>{item.count} {item.count === 1 ? "student" : "students"}</span>
-                </div>
-                <div className="mm-bar-bg">
-                  <div
-                    className="mm-bar-fill"
-                    style={{ width: `${(item.count / maxCount) * 100}%` }}
+              {/* Staff Admin CRUD Table */}
+              <div className="mm-card">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 14, flexWrap: "wrap" }}>
+                  <h3 style={{ margin: 0 }}>All Student Attendance Records</h3>
+                  <input
+                    className="mm-input"
+                    style={{ maxWidth: 220, padding: "7px 10px", fontSize: "0.85rem" }}
+                    type="text"
+                    placeholder="Search Name or USN..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
                   />
                 </div>
+
+                {error && <div className="mm-alert-err">{error}</div>}
+
+                <div className="mm-table-wrap">
+                  <table className="mm-table">
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>USN</th>
+                        <th>Meal</th>
+                        <th>Status</th>
+                        <th>Slot</th>
+                        <th>Admin Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredStaffEntries.length === 0 ? (
+                        <tr>
+                          <td colSpan="6" style={{ textAlign: "center", color: "#64748b", padding: "16px" }}>
+                            No matching student records found.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredStaffEntries.map((item) => (
+                          <tr key={item._id || item.id}>
+                            <td>{item.name}</td>
+                            <td>{item.usn}</td>
+                            <td>{item.meal}</td>
+                            <td>
+                              <span className={`mm-badge ${item.status === "Eating" ? "eat" : "skip"}`}>
+                                {item.status}
+                              </span>
+                            </td>
+                            <td>{item.slot}</td>
+                            <td>
+                              <button
+                                type="button"
+                                className="mm-act-btn mm-act-switch"
+                                onClick={() => handleToggleStatus(item)}
+                              >
+                                Switch
+                              </button>
+                              <button
+                                type="button"
+                                className="mm-act-btn mm-act-del"
+                                onClick={() => handleDelete(item)}
+                              >
+                                Delete
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
+            </div>
+          </>
+        )}
+      </main>
     </div>
   );
 }
